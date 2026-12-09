@@ -14,6 +14,7 @@
 #include <future>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace tg {
@@ -1176,6 +1177,81 @@ public:
     }
 
     // Download file using remote file ID (persistent string)
+    std::optional<DownloadedRange> download_range_sync(const std::string& remote_file_id, int64_t offset, int64_t size) {
+        if (offset < 0 || size <= 0) {
+            return std::nullopt;
+        }
+
+        auto file_response = send_query_sync(td_api::make_object<td_api::getRemoteFile>(remote_file_id, nullptr));
+        if (file_response->get_id() != td_api::file::ID) {
+            return std::nullopt;
+        }
+
+        auto file_obj = td::move_tl_object_as<td_api::file>(file_response);
+        const int32_t local_file_id = file_obj->id_;
+        const int64_t total_size = file_obj->size_;
+
+        // Whole file already present locally: no download needed
+        if (file_obj->local_ && file_obj->local_->is_downloading_completed_) {
+            return DownloadedRange{file_obj->local_->path_, 0, total_size};
+        }
+
+        if (total_size > 0 && offset >= total_size) {
+            return std::nullopt;
+        }
+
+        int64_t limit = size;
+        if (total_size > 0) {
+            limit = std::min<int64_t>(size, total_size - offset);
+        }
+        if (limit <= 0) {
+            return std::nullopt;
+        }
+
+        // Asynchronous query with a shared state: send_query_sync would leave a promise
+        // dangling in the callback map when the TDLib request outlives its timeout.
+        struct AsyncState {
+            std::mutex mutex;
+            std::condition_variable cv;
+            bool done{false};
+            td_api::object_ptr<td_api::Object> response;
+        };
+        auto state = std::make_shared<AsyncState>();
+
+        send_query(td_api::make_object<td_api::downloadFile>(local_file_id, 16, offset, limit, true),
+                   [state](td_api::object_ptr<td_api::Object> response) {
+                       {
+                           std::lock_guard<std::mutex> lock(state->mutex);
+                           state->response = std::move(response);
+                           state->done = true;
+                       }
+                       state->cv.notify_all();
+                   });
+
+        std::unique_lock<std::mutex> lock(state->mutex);
+        constexpr auto kTimeout = std::chrono::minutes(5);
+        if (!state->cv.wait_for(lock, kTimeout, [&state] { return state->done; })) {
+            spdlog::warn("Range download timed out: file {} offset {} size {}", remote_file_id, offset, limit);
+            return std::nullopt;
+        }
+
+        auto response = std::move(state->response);
+        lock.unlock();
+
+        if (!response || response->get_id() != td_api::file::ID) {
+            return std::nullopt;
+        }
+
+        auto downloaded = td::move_tl_object_as<td_api::file>(response);
+        if (!downloaded->local_) {
+            return std::nullopt;
+        }
+
+        // TDLib stores the range inside the cached file at its absolute position,
+        // so the returned path can be read from `offset` directly.
+        return DownloadedRange{downloaded->local_->path_, offset, limit};
+    }
+
     std::string download_file_sync(const std::string& remote_file_id, const std::string& destination_path) {
         // First, get the file info using remote ID
         auto file_response = send_query_sync(td_api::make_object<td_api::getRemoteFile>(remote_file_id, nullptr));
@@ -1467,6 +1543,11 @@ Task<std::vector<FileListItem>> TelegramClient::list_files(int64_t chat_id) {
 
 Task<std::string> TelegramClient::download_file(const std::string& file_id, const std::string& destination_path) {
     co_return impl_->download_file_sync(file_id, destination_path);
+}
+
+Task<std::optional<DownloadedRange>> TelegramClient::download_range(const std::string& file_id, int64_t offset,
+                                                                    int64_t size) {
+    co_return impl_->download_range_sync(file_id, offset, size);
 }
 
 Task<ChatStatus> TelegramClient::get_chat_status(int64_t chat_id) {

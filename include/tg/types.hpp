@@ -148,6 +148,16 @@ struct FileListItem {
     std::string get_size_string() const;
 };
 
+/// Result of a partial (range) download
+///
+/// `path` points at the local copy of the file, `offset` is the absolute position of
+/// the first byte stored there and `size` is the number of bytes available from it.
+struct DownloadedRange {
+    std::string path;
+    int64_t offset{0};
+    int64_t size{0};
+};
+
 struct ChatStatus {
     int64_t last_message_id;
     int64_t last_message_timestamp;

@@ -35,6 +35,7 @@ public:
     [[nodiscard]] bool is_directory(std::string_view path) override;
     [[nodiscard]] bool is_symlink(std::string_view path) override;
     [[nodiscard]] FileContent read_file(std::string_view path) override;
+    [[nodiscard]] FileContent read_file_range(std::string_view path, off_t offset, std::size_t size) override;
     [[nodiscard]] std::string read_link(std::string_view path) override;
     [[nodiscard]] std::string get_filesystem_name() const override { return "tg-fuse"; }
 
