@@ -1759,6 +1759,108 @@ void TelegramDataProvider::ensure_files_loaded(int64_t chat_id) {
     }
 }
 
+FileContent TelegramDataProvider::read_file_range(std::string_view path, off_t offset, std::size_t size) {
+    auto info = parse_path(path);
+    const bool binary = is_file_path(info.category) || is_media_path(info.category);
+    if (!binary) {
+        return DataProvider::read_file_range(path, offset, size);
+    }
+
+    FileContent content;
+    content.readable = false;
+
+    if (offset < 0) {
+        return content;
+    }
+
+    try {
+        const int64_t chat_id = get_chat_id_for_files(info);
+        if (chat_id == 0) {
+            return content;
+        }
+        ensure_files_loaded(chat_id);
+
+        std::string file_id;
+        int64_t file_size = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            const auto* item = find_file_by_entry_name(chat_id, info.file_entry_name);
+            if (item == nullptr) {
+                return content;
+            }
+            if (!tg::is_document_type(item->type) && !tg::is_media_type(item->type)) {
+                return content;
+            }
+            file_id = item->file_id;
+            file_size = item->file_size;
+        }
+
+        // Download in 1 MiB blocks: TDLib wants offsets and limits aligned to 4096,
+        // one megabyte keeps the number of round trips low for sequential reads.
+        constexpr int64_t kBlockSize = 1024 * 1024;
+        constexpr int64_t kAlignment = 4096;
+
+        const auto align_up = [](int64_t value) { return (value + kAlignment - 1) / kAlignment * kAlignment; };
+
+        std::string data;
+        data.reserve(size);
+
+        std::size_t done = 0;
+        while (done < size) {
+            const int64_t position = static_cast<int64_t>(offset) + static_cast<int64_t>(done);
+            if (file_size > 0 && position >= file_size) {
+                break;
+            }
+
+            const int64_t block_start = position / kBlockSize * kBlockSize;
+            int64_t limit = kBlockSize;
+            if (file_size > 0) {
+                limit = std::min<int64_t>(limit, align_up(file_size - block_start));
+            }
+
+            auto range = client_.download_range(file_id, block_start, limit).get_result();
+            if (!range || range->path.empty()) {
+                spdlog::debug("Range download failed for {} (offset {})", std::string(path), position);
+                return content;
+            }
+
+            std::ifstream ifs(range->path, std::ios::binary);
+            if (!ifs) {
+                spdlog::error("Failed to open downloaded file: {}", range->path);
+                return content;
+            }
+
+            // TDLib keeps the range inside the cached file at its absolute position,
+            // so seek to `position` and not relative to the downloaded region.
+            ifs.seekg(position, std::ios::beg);
+            if (!ifs) {
+                return content;
+            }
+
+            const int64_t block_end = block_start + limit;
+            const auto want = static_cast<std::size_t>(
+                std::min<int64_t>(static_cast<int64_t>(size - done), block_end - position));
+
+            std::string chunk(want, '\0');
+            ifs.read(chunk.data(), static_cast<std::streamsize>(want));
+            chunk.resize(static_cast<std::size_t>(ifs.gcount()));
+            if (chunk.empty()) {
+                break;
+            }
+
+            data += chunk;
+            done += chunk.size();
+        }
+
+        content.data = std::move(data);
+        content.readable = true;
+    } catch (const std::exception& e) {
+        spdlog::error("Failed to read range of {}: {}", std::string(path), e.what());
+    }
+
+    return content;
+}
+
 FileContent TelegramDataProvider::download_and_read_file(const tg::FileListItem& file) {
     FileContent content;
     content.readable = false;

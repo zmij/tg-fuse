@@ -7,6 +7,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -89,6 +90,13 @@ public:
     Task<std::vector<FileListItem>> list_media(int64_t chat_id);
     Task<std::vector<FileListItem>> list_files(int64_t chat_id);
     Task<std::string> download_file(const std::string& file_id, const std::string& destination_path = "");
+    /// Download a byte range [offset, offset + size) of a remote file
+    ///
+    /// Only the requested range is transferred, which makes reading large media
+    /// files cheap: a FUSE read asks for a few hundred kilobytes, not gigabytes.
+    /// `offset` and `size` must be multiples of 4096 as required by TDLib.
+    /// Returns nullopt when the range could not be fetched.
+    Task<std::optional<DownloadedRange>> download_range(const std::string& file_id, int64_t offset, int64_t size);
 
     // Chat status polling
     Task<ChatStatus> get_chat_status(int64_t chat_id);

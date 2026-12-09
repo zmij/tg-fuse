@@ -115,6 +115,38 @@ public:
     /// @return File content
     [[nodiscard]] virtual FileContent read_file(std::string_view path) = 0;
 
+    /// Read a byte range of a file
+    ///
+    /// Providers that can fetch ranges (Telegram does) should override this to avoid
+    /// pulling whole files for every read. The default implementation reads the file
+    /// completely and slices the requested part.
+    /// @param path Absolute path to the file
+    /// @param offset Byte offset to start at
+    /// @param size Maximum number of bytes to return
+    /// @return File content with at most `size` bytes starting at `offset`
+    [[nodiscard]] virtual FileContent read_file_range(std::string_view path, off_t offset, std::size_t size) {
+        auto content = read_file(path);
+        if (!content.readable) {
+            return content;
+        }
+
+        FileContent result;
+        result.readable = true;
+
+        if (offset < 0) {
+            result.readable = false;
+            return result;
+        }
+
+        const auto start = static_cast<std::size_t>(offset);
+        if (start >= content.data.size()) {
+            return result;
+        }
+
+        result.data = content.data.substr(start, size);
+        return result;
+    }
+
     /// Read symlink target
     /// @param path Absolute path to the symlink
     /// @return Target path of the symlink

@@ -135,20 +135,19 @@ int DataProviderOperations::open(const char* path, struct fuse_file_info* fi) {
 int DataProviderOperations::read(const char* path, char* buf, size_t size, off_t offset, struct fuse_file_info* fi) {
     (void)fi;  // Unused
 
-    auto content = provider_->read_file(path);
+    // Ask only for the bytes the kernel wants; a provider backed by a remote source
+    // then transfers just this range instead of the whole file.
+    auto content = provider_->read_file_range(path, offset, size);
     if (!content.readable) {
         return -ENOENT;
     }
 
-    size_t len = content.data.size();
-    if (static_cast<size_t>(offset) >= len) {
+    size_t to_read = std::min(size, content.data.size());
+    if (to_read == 0) {
         return 0;  // EOF
     }
 
-    size_t available = len - static_cast<size_t>(offset);
-    size_t to_read = std::min(size, available);
-
-    std::memcpy(buf, content.data.c_str() + offset, to_read);
+    std::memcpy(buf, content.data.data(), to_read);
     return static_cast<int>(to_read);
 }
 
